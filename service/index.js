@@ -8,12 +8,16 @@
  * Die TV-App spricht den Server über 127.0.0.1 an (nur von dort erlaubt):
  *   POST /api/state  – aktuellen Stand + Formular-Beschreibung hinterlegen
  *   GET  /api/wait   – Long-Poll auf Änderungen vom Handy
+ *   POST /api/fetch  – Anfrage mit eigenen Kopfzeilen weiterreichen (Stalker-Portale brauchen Cookie/User-Agent)
+ *   GET  /api/file   – hochgeladene Playlist-Datei lesen
  * Das Handy (nur mit Token):
- *   GET  /api/state, POST /api/apply, GET /api/backup, POST /api/restore
+ *   GET  /api/state, POST /api/apply, GET /api/backup, POST /api/restore, POST /api/upload (Playlist-Datei)
  *
  * Bewusst ES5 / alte Node-API: ältere webOS-Fernseher haben Node 0.12.
  */
 var http = require('http');
+var https = require('https');
+var urlMod = require('url');
 var os = require('os');
 var fs = require('fs');
 var path = require('path');
@@ -22,6 +26,7 @@ var crypto = require('crypto');
 var SERVICE_ID = 'com.iptvplayer.app.service';
 var PORTS = [8765, 8766, 8767, 8768];
 var MAX_BODY = 3 * 1024 * 1024;
+var MAX_UPLOAD = 40 * 1024 * 1024;
 
 var token = crypto.randomBytes(6).toString('hex');
 var state = null;          // vom TV gesendet: { ui, schema, settings, favs, title }
@@ -75,6 +80,60 @@ function readBody(req, cb) {
   });
 }
 
+// ---- Playlist-Dateien: erster beschreibbarer Ordner gewinnt ----
+var FILE_DIRS = [path.join(__dirname, 'files'), path.join(os.homedir ? os.homedir() : '/tmp', '.iptvplayer-files'),
+  '/media/developer/temp/iptvplayer-files', '/tmp/iptvplayer-files'];
+function saveFile(id, text, cb) {
+  var i = 0;
+  (function next() {
+    if (i >= FILE_DIRS.length) return cb(new Error('no writable folder'));
+    var dir = FILE_DIRS[i++];
+    try { if (!fs.existsSync(dir)) fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, id), text, 'utf8'); } catch (e) { return next(); }
+    // nur die 8 neuesten Dateien behalten
+    try {
+      fs.readdirSync(dir).filter(function (f) { return /^pl[a-z0-9]+\.m3u$/.test(f); })
+        .sort(function (a, b) { return fs.statSync(path.join(dir, b)).mtime - fs.statSync(path.join(dir, a)).mtime; })
+        .slice(8).forEach(function (f) { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} });
+    } catch (e) {}
+    cb(null);
+  })();
+}
+function readFileAny(id) {
+  for (var i = 0; i < FILE_DIRS.length; i++) { try { return fs.readFileSync(path.join(FILE_DIRS[i], id), 'utf8'); } catch (e) {} }
+  return null;
+}
+function readRaw(req, max, cb) {
+  var chunks = [], size = 0, done = false;
+  req.on('data', function (c) {
+    if (done) return;
+    size += c.length;
+    if (size > max) { done = true; cb(new Error('too large')); req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', function () { if (!done) cb(null, Buffer.concat(chunks).toString('utf8')); });
+}
+
+// ---- Anfrage weiterreichen (GET, Weiterleitungen folgen, Antwort höchstens 20 MB) ----
+function proxyGet(target, headers, hops, cb) {
+  var o; try { o = urlMod.parse(target); } catch (e) { return cb(e); }
+  if (o.protocol !== 'http:' && o.protocol !== 'https:') return cb(new Error('bad url'));
+  var mod = o.protocol === 'https:' ? https : http, finished = false;
+  function fin(err, r) { if (!finished) { finished = true; cb(err, r); } }
+  var req = mod.request({ method: 'GET', hostname: o.hostname, port: o.port, path: o.path, headers: headers || {}, rejectUnauthorized: false }, function (res) {
+    if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 4) {
+      res.resume();
+      return proxyGet(urlMod.resolve(target, res.headers.location), headers, hops + 1, fin);
+    }
+    var chunks = [], size = 0;
+    res.on('data', function (c) { size += c.length; if (size > 20 * 1024 * 1024) { req.abort(); return fin(new Error('too large')); } chunks.push(c); });
+    res.on('end', function () { fin(null, { status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }); });
+    res.on('error', fin);
+  });
+  req.on('error', fin);
+  req.setTimeout(30000, function () { req.abort(); fin(new Error('timeout')); });
+  req.end();
+}
+
 function pushEvent(type, data) {
   events.push({ id: nextId++, type: type, data: data });
   if (events.length > 20) events.shift();
@@ -119,6 +178,18 @@ function handle(req, res) {
       send(res, 200, info());
     });
   }
+  if (p === '/api/fetch' && req.method === 'POST') {
+    if (!isLocal(req)) return send(res, 403, { error: 'forbidden' });
+    return readBody(req, function (err, body) {
+      if (err || !body || typeof body.url !== 'string') return send(res, 400, { error: 'bad request' });
+      proxyGet(body.url, body.headers, 0, function (e, r) { send(res, 200, e ? { error: String(e.message || e) } : r); });
+    });
+  }
+  if (p === '/api/file') {
+    if (!isLocal(req)) return send(res, 403, { error: 'forbidden' });
+    var txt = /^pl[a-z0-9]+\.m3u$/.test(q.id || '') ? readFileAny(q.id) : null;
+    return txt === null ? send(res, 404, { error: 'not found' }) : send(res, 200, txt, 'audio/x-mpegurl; charset=utf-8');
+  }
   if (p === '/api/wait') {
     if (!isLocal(req)) return send(res, 403, { error: 'forbidden' });
     var since = parseInt(q.since, 10) || 0;
@@ -146,6 +217,18 @@ function handle(req, res) {
       var backup = { app: 'iptvplayer', v: 1, date: d.toISOString(), settings: src.settings || {}, favs: src.favs || {} };
       return send(res, 200, JSON.stringify(backup, null, 2), 'application/json; charset=utf-8',
         { 'Content-Disposition': 'attachment; filename="iptvplayer-backup-' + stamp + '.json"' });
+    }
+    if (p === '/api/upload' && req.method === 'POST') {
+      return readRaw(req, MAX_UPLOAD, function (err, text) {
+        if (err) return send(res, 400, { error: String(err.message) });
+        if (text.indexOf('#EXTINF') < 0) return send(res, 400, { error: 'not an M3U playlist' });
+        var id = 'pl' + Date.now().toString(36) + '.m3u';
+        saveFile(id, text, function (e) {
+          if (e) return send(res, 500, { error: String(e.message) });
+          pushEvent('playlist', { id: id, name: String(q.name || '').slice(0, 60), size: text.length });
+          send(res, 200, { ok: true, id: id });
+        });
+      });
     }
     if ((p === '/api/apply' || p === '/api/restore') && req.method === 'POST') {
       return readBody(req, function (err, body) {

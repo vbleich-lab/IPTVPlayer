@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2.12.0';
+  var VERSION = '2.13.0';
   var KEY = {
     LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 461, ESC: 27, BACKSPACE: 8,
     CH_UP: 33, CH_DOWN: 34, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406,
@@ -19,7 +19,7 @@
   var ADULT_RE = /взросл|дорос|adult|xxx|18\+|erot|эрот/i;
 
   var DEFAULTS = {
-    source: 'edem', key: '', domain: '', playlist: '', vod: '',
+    source: 'edem', key: '', domain: '', playlist: '', vod: '', plFile: '', xcServer: '', xcUser: '', xcPass: '', stPortal: '', stMac: '',
     lang: '', theme: 'night', logoShape: 'rect', textColor: 'auto', groupIcons: 'tile', updateCheck: 1, splash: 1, accent: 'blue', scale: 100, clock: 'menus', timeFmt: '24', infoTimeout: 5,
     showLogos: 1, showNumbers: 1, showEpgList: 1, preview: 'live', sort: 'order', start: 'last', zapDir: 'normal', okAction: 'list', zapScope: 'group',
     engine: 'native', aspect: 'fit', buffer: 30, retries: 3,
@@ -130,7 +130,241 @@
   }
 
   function isConfigured() {
-    return get('source') === 'edem' ? !!(get('key') && get('domain')) : !!get('playlist');
+    var s = get('source');
+    if (s === 'edem') return !!(get('key') && get('domain'));
+    if (s === 'xtream') { var c = xcCfg(); return !!(c.base && c.user && c.pass); }
+    if (s === 'stalker') return !!(String(get('stPortal') || '').trim() && MAC_RE.test(String(get('stMac') || '')));
+    if (s === 'file') return !!get('plFile');
+    return !!get('playlist');
+  }
+
+  // ---------- Lokaler Dienst (LG: JS-Dienst, Android: Java, PC: node service/index.js) ----------
+  function svcReady(cb) {
+    if (R.port) return cb(null);
+    lunaStart(function () {
+      var tries = 0;
+      (function attempt() {
+        findPort(0, function (err) {
+          if (!err) return cb(null);
+          if (++tries < 4) return setTimeout(attempt, 1200);
+          cb(new Error(t('noService')));
+        });
+      })();
+    });
+  }
+  /** Anfrage mit eigenen Kopfzeilen (Cookie, User-Agent) über den lokalen Dienst – das darf die Web-App selbst nicht */
+  function nativeFetch(url, headers, cb) {
+    svcReady(function (err) {
+      if (err) return cb(err);
+      xhr('POST', 'http://127.0.0.1:' + R.port + '/api/fetch', { url: url, headers: headers }, function (e, r) {
+        if (e || !r) { if (e === 'network') R.port = 0; return cb(new Error(t('netError'))); }
+        if (r.error) return cb(new Error(r.error));
+        cb(null, r);
+      }, 35000);
+    });
+  }
+
+  // ---------- Playlist aus einer Datei (vom Smartphone oder PC hochgeladen, liegt beim lokalen Dienst) ----------
+  function fetchFile(cb) {
+    var id = String(get('plFile') || '').split('|')[0];
+    svcReady(function (err) {
+      if (err) return cb(err);
+      var x = new XMLHttpRequest();
+      x.open('GET', 'http://127.0.0.1:' + R.port + '/api/file?id=' + encodeURIComponent(id));
+      x.timeout = 60000;
+      x.onload = function () { if (x.status !== 200) return cb(new Error(t('fileMissing'))); cb(null, x.responseText); };
+      x.onerror = x.ontimeout = function () { cb(new Error(t('netError'))); };
+      x.send();
+    });
+  }
+
+  // ---------- Xtream Codes (Server, Benutzername, Passwort) ----------
+  /** Server-Feld darf auch ein ganzer get.php-Link sein: Benutzer und Passwort werden dann daraus gelesen */
+  function xcCfg() {
+    var s = String(get('xcServer') || '').trim(), u = String(get('xcUser') || '').trim(), p = String(get('xcPass') || '').trim();
+    var mu = /[?&]username=([^&]+)/.exec(s), mp = /[?&]password=([^&]+)/.exec(s);
+    try { if (!u && mu) u = decodeURIComponent(mu[1]); if (!p && mp) p = decodeURIComponent(mp[1]); } catch (e) {}
+    if (s && !/^https?:\/\//i.test(s)) s = 'http://' + s;
+    var m = /^(https?:\/\/[^\/?#\s]+)/i.exec(s);
+    return { base: m ? m[1] : '', user: u, pass: p };
+  }
+  function xcPath(kind) { var c = xcCfg(); return c.base + '/' + kind + '/' + encodeURIComponent(c.user) + '/' + encodeURIComponent(c.pass) + '/'; }
+  function xcApi(action, extra, cb) {
+    var c = xcCfg();
+    var url = c.base + '/player_api.php?username=' + encodeURIComponent(c.user) + '&password=' + encodeURIComponent(c.pass) + (action ? '&action=' + action : '') + (extra || '');
+    xhrText(url, function (err, text) {
+      if (err) return cb(err);
+      var j; try { j = JSON.parse(text); } catch (e) { return cb(new Error(t('xcBadReply'))); }
+      cb(null, j);
+    });
+  }
+  function xcMap(list, id, name) { var m = {}; (list || []).forEach(function (g) { m[g[id]] = g[name]; }); return m; }
+  function xcLoad(cb) {
+    var c = xcCfg();
+    xcApi('', '', function (err, info) {
+      if (err) return cb(err);
+      var ui = info && info.user_info;
+      if (!ui || +ui.auth !== 1) return cb(new Error(t('xcAuth')));
+      if (ui.status && ui.status !== 'Active') return cb(new Error(t('xcStatus', ui.status)));
+      // Archiv-Adressen erwarten die Ortszeit des Servers: Abstand aus Serverzeit und Unix-Zeit (auf 15 Min. gerundet)
+      var si = info.server_info || {}, off = 0;
+      if (si.time_now && si.timestamp_now) {
+        var tm = Date.parse(String(si.time_now).replace(' ', 'T') + 'Z');
+        if (!isNaN(tm)) off = Math.round((tm / 1000 - (+si.timestamp_now)) / 900) * 900;
+      }
+      var fm = ui.allowed_output_formats || [], ext = !fm.length || fm.indexOf('m3u8') >= 0 ? 'm3u8' : 'ts';
+      xcApi('get_live_categories', '', function (e1, cats) {
+        var gm = xcMap(cats, 'category_id', 'category_name');
+        xcApi('get_live_streams', '', function (e2, list) {
+          if (e2) return cb(e2);
+          if (!list || !list.length) return cb(new Error(t('noChannels')));
+          var live = xcPath('live'), ts = xcPath('timeshift');
+          var out = list.map(function (x, i) {
+            var arc = +x.tv_archive === 1 ? (+x.tv_archive_duration || 1) : 0;
+            return {
+              name: String(x.name || '').trim() || 'Kanal', tvgId: x.epg_channel_id || '', tvgName: x.name || '', logo: x.stream_icon || '',
+              group: gm[x.category_id] || t('grpOther'), catchup: arc ? 'default' : '', catchupDays: arc, shift: 0, tzOff: off,
+              catchupSource: arc ? ts + '{duration:60}/{utc:Y-m-d:H-M}/' + x.stream_id + '.' + ext : '',
+              url: live + x.stream_id + '.' + ext, num: +x.num || i + 1
+            };
+          });
+          out.sort(function (a, b) { return a.num - b.num; });
+          cb(null, { channels: out, epgUrl: c.base + '/xmltv.php?username=' + encodeURIComponent(c.user) + '&password=' + encodeURIComponent(c.pass) });
+        });
+      });
+    });
+  }
+  /** Mediathek: Filme direkt, Serien als Einträge, deren Folgen erst beim Öffnen geladen werden */
+  function xcVodLoad(cb) {
+    xcApi('get_vod_categories', '', function (e0, vc) {
+      var gm = xcMap(vc, 'category_id', 'category_name');
+      xcApi('get_vod_streams', '', function (e1, movies) {
+        if (e1) return cb(e1);
+        xcApi('get_series_categories', '', function (e2, sc) {
+          var sm = xcMap(sc, 'category_id', 'category_name');
+          xcApi('get_series', '', function (e3, series) {
+            var mv = xcPath('movie'), items = [];
+            (movies || []).forEach(function (m) {
+              items.push({ name: String(m.name || '').trim(), group: gm[m.category_id] || t('vod'), logo: m.stream_icon || '', url: mv + m.stream_id + '.' + (m.container_extension || 'mp4') });
+            });
+            (series || []).forEach(function (x) {
+              items.push({ ser: true, xcSer: x.series_id, name: String(x.name || '').trim(), group: sm[x.category_id] || t('vodSeriesGrp'), logo: x.cover || '', url: '', eps: [] });
+            });
+            cb(null, items);
+          });
+        });
+      });
+    });
+  }
+  function xcSeriesLoad(x, cb) {
+    show('spinner', true);
+    xcApi('get_series_info', '&series_id=' + encodeURIComponent(x.xcSer), function (err, info) {
+      show('spinner', false);
+      if (err) return cb(err);
+      var pre = xcPath('series'), eps = [], E = (info && info.episodes) || {};
+      Object.keys(E).forEach(function (sn) {
+        (E[sn] || []).forEach(function (e) {
+          var s = +e.season || +sn || 1, n = +e.episode_num || eps.length + 1;
+          eps.push({ name: String(e.title || (x.name + ' S' + s + 'E' + n)), group: x.group, logo: (e.info && e.info.movie_image) || x.logo,
+            url: pre + e.id + '.' + (e.container_extension || 'mp4'), _ep: { base: x.name, s: s, e: n } });
+        });
+      });
+      if (!eps.length) return cb(new Error(t('vodEmpty')));
+      eps.sort(function (a, b) { return (a._ep.s - b._ep.s) || (a._ep.e - b._ep.e); });
+      var ss = {}; eps.forEach(function (e) { ss[e._ep.s] = 1; });
+      x.eps = eps; x.seasons = Object.keys(ss).length;
+      cb(null);
+    });
+  }
+
+  // ---------- Stalker / Ministra (Portal-Adresse + MAC) ----------
+  var MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i;
+  var ST = { api: '', token: '' };
+  function genMac() { var h = '00:1A:79'; for (var i = 0; i < 3; i++) h += ':' + ('0' + Math.floor(Math.random() * 256).toString(16)).slice(-2).toUpperCase(); return h; }
+  function stPortal() { var p = String(get('stPortal') || '').trim(); return /^https?:\/\//i.test(p) ? p : 'http://' + p; }
+  /** mögliche Adressen der Portal-Schnittstelle (je nach Portal-Version) */
+  function stApis() {
+    var m = /^(https?:\/\/[^\/?#]+)([^?#]*)/i.exec(stPortal()) || ['', '', ''], origin = m[1], path = m[2].replace(/\/+$/, ''), out = [];
+    if (/\.php$/.test(path)) out.push(origin + path);
+    var base = path.replace(/\/c$/, '').replace(/\/[^\/]*\.php$/, '');
+    out.push(origin + base + '/server/load.php');
+    if (base) out.push(origin + base + '/portal.php');
+    out.push(origin + '/stalker_portal/server/load.php', origin + '/portal.php', origin + '/server/load.php');
+    return out.filter(function (u, i) { return out.indexOf(u) === i; });
+  }
+  function stHeaders() {
+    var tz = 'Europe/Kiev';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) {}
+    var h = {
+      'User-Agent': 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
+      'X-User-Agent': 'Model: MAG250; Link: WiFi',
+      'Cookie': 'mac=' + encodeURIComponent(String(get('stMac')).toUpperCase()) + '; stb_lang=en; timezone=' + encodeURIComponent(tz),
+      'Referer': stPortal()
+    };
+    if (ST.token) h.Authorization = 'Bearer ' + ST.token;
+    return h;
+  }
+  function stCall(api, params, cb) {
+    var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+    nativeFetch(api + '?' + q + '&JsHttpRequest=1-xml', stHeaders(), function (err, r) {
+      if (err) return cb(err);
+      if (r.status !== 200) return cb(new Error('HTTP ' + r.status));
+      var j; try { j = JSON.parse(r.body); } catch (e) { return cb(new Error(t('stBadReply'))); }
+      cb(null, j && j.js !== undefined ? j.js : null);
+    });
+  }
+  function stLogin(cb) {
+    var apis = stApis(), i = 0;
+    ST.token = ''; ST.api = '';
+    (function next(lastErr) {
+      if (i >= apis.length) return cb(lastErr || new Error(t('stNoPortal')));
+      var api = apis[i++];
+      stCall(api, { type: 'stb', action: 'handshake', token: '', prehash: '' }, function (err, js) {
+        if (err || !js || !js.token) return next(err && /^HTTP|stBad/.test(err.message) ? null : err);
+        ST.api = api; ST.token = js.token;
+        stCall(api, { type: 'stb', action: 'get_profile', hd: 1, num_banks: 2, stb_type: 'MAG250', image_version: 218, video_out: 'hdmi', auth_second_step: 1, not_valid_token: 0, api_signature: 262,
+          ver: 'ImageDescription: 0.2.18-r23-250; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146' }, function (e2, prof) {
+          if (prof && prof.status === 2) return cb(new Error(t('stBlocked')));
+          cb(null);
+        });
+      });
+    })();
+  }
+  function stLoad(cb) {
+    stLogin(function (err) {
+      if (err) return cb(err);
+      stCall(ST.api, { type: 'itv', action: 'get_genres' }, function (e1, genres) {
+        var gm = xcMap(genres, 'id', 'title');
+        stCall(ST.api, { type: 'itv', action: 'get_all_channels' }, function (e2, js) {
+          if (e2) return cb(e2);
+          var data = js && (js.data || (js.length ? js : null));
+          if (!data || !data.length) return cb(new Error(t('stNoChannels')));
+          var origin = (/^(https?:\/\/[^\/?#]+)/i.exec(stPortal()) || [])[1] || '';
+          var out = data.filter(function (c) { return c && c.cmd; }).map(function (c, i) {
+            var logo = String(c.logo || '');
+            if (logo && !/^https?:/i.test(logo)) logo = logo.charAt(0) === '/' ? origin + logo : '';
+            return { name: String(c.name || '').trim() || 'Kanal', tvgId: c.xmltv_id || '', tvgName: c.name || '', logo: logo, group: gm[c.tv_genre_id] || t('grpOther'),
+              catchup: '', catchupSource: '', catchupDays: 0, shift: 0, url: 'stalker:' + c.cmd, num: +c.number || i + 1 };
+          });
+          out.sort(function (a, b) { return a.num - b.num; });
+          cb(null, { channels: out, epgUrl: '' });
+        });
+      });
+    });
+  }
+  /** Stream-Link für einen Sender holen (Player.start ruft das auf); bei abgelaufenem Token einmal neu anmelden */
+  function stResolve(url, cb) {
+    var cmd = url.substring(8);
+    function link(retry) {
+      stCall(ST.api, { type: 'itv', action: 'create_link', cmd: cmd, series: '', forced_storage: 'undefined', disable_ad: 0, download: 0 }, function (err, js) {
+        var l = js && js.cmd ? String(js.cmd).replace(/^(ffmpeg|auto|ffrt\d*)\s+/i, '').trim() : '';
+        if (!l && !retry) return stLogin(function (e) { if (e) return cb(e); link(true); });
+        if (!l) return cb(err || new Error(t('stNoLink')));
+        cb(null, l);
+      });
+    }
+    if (!ST.api || !ST.token) stLogin(function (e) { if (e) return cb(e); link(true); });
+    else link(false);
   }
 
   /** Edem: Vorlage holen (bei Ausfall die zuletzt gespeicherte nehmen), Schlüssel + Domain einsetzen */
@@ -154,11 +388,12 @@
   function loadPlaylist(cb) {
     if (!isConfigured()) { cb(new Error(t('missingCreds'))); return; }
     show('spinner', true);
-    var fetcher = get('source') === 'edem' ? fetchEdemPlaylist : function (c) { xhrText(get('playlist'), c); };
-    fetcher(function (err, text) {
+    var src = get('source');
+    var fetcher = src === 'edem' ? fetchEdemPlaylist : src === 'xtream' ? xcLoad : src === 'stalker' ? stLoad : src === 'file' ? fetchFile : function (c) { xhrText(get('playlist'), c); };
+    fetcher(function (err, res) {
       show('spinner', false);
       if (err) { cb(err); return; }
-      var pl = M3U.parse(text);
+      var pl = typeof res === 'string' ? M3U.parse(res) : res;
       if (!pl.channels.length) { cb(new Error(t('noChannels'))); return; }
       S.channels = pl.channels;
       S.playlistEpg = pl.epgUrl;
@@ -434,6 +669,8 @@
   // ---------- Programmführer laden ----------
   function epgSources() {
     var m = get('epgMode');
+    // Xtream / Stalker: Edem-Programm passt nicht – stattdessen das Programm des Anbieters
+    if ((m === 'full' || m === 'compact') && (get('source') === 'xtream' || get('source') === 'stalker')) m = 'playlist';
     if (m === 'off') return null;
     if (m === 'compact') return { key: 'edem-compact', urls: EPG_COMPACT };
     if (m === 'custom') return get('epg') ? { key: get('epg'), urls: [get('epg')] } : null;
@@ -1113,7 +1350,7 @@
 
   // ---------- Mediathek (Filme & Serien als eigene M3U-Playlist, z. B. Edem „Медиатека“) ----------
   var V = { url: '', items: [], cats: [], ci: 0, ii: 0, focus: 'cats', loading: false, at: 0, resumeLive: false, ser: null, q: '', seen: null };
-  function hasVod() { return !!String(get('vod') || '').trim(); }
+  function hasVod() { return get('source') === 'xtream' ? isConfigured() : !!String(get('vod') || '').trim(); }
   function vodKey(it) { return (it.ser ? '§' : '') + (it.group || '') + '|' + it.name; }
   function vodPos() { return load('vodPos', {}); }
   function fmtDur(sec) {
@@ -1143,7 +1380,7 @@
     save('vodSeen', m);
   }
   function serSeen(x) { var m = vodSeen(), n = 0; x.eps.forEach(function (e) { if (m[vodKey(e)]) n++; }); return n; }
-  function isSeen(it) { return it.ser ? serSeen(it) === it.eps.length : !!vodSeen()[vodKey(it)]; }
+  function isSeen(it) { return it.ser ? it.eps.length > 0 && serSeen(it) === it.eps.length : !!vodSeen()[vodKey(it)]; }
 
   // Staffel und Folge aus dem Titel lesen: „S01E02“, „1x02“, „1 сезон 2 серия“, „Сезон 1 Серия 2“, „Staffel 1 Folge 2“, „Серия 5“ …
   var EP_W = '(?:серия|серії|серыя|сер\\.|эпизод|епізод|episode|ep\\.?|folge|odcinek|épisode|episodio|epizod[aeuy]?|bölüm|aflevering|díl|rész|епизод|серија|бөлім|osa|sērija|serija)';
@@ -1173,14 +1410,14 @@
   function vodGroup(list) {
     var out = [], ser = {};
     list.forEach(function (it) {
-      var ep = epOf(it);
+      var ep = it.ser ? null : epOf(it);
       if (!ep) { out.push(it); return; }
       var k = it.group + '|' + normT(ep.base), x = ser[k];
-      if (!x) { x = ser[k] = { ser: true, name: ep.base, group: it.group, logo: it.logo, url: '', eps: [] }; out.push(x); }
+      if (!x) { x = ser[k] = { ser: true, grp: true, name: ep.base, group: it.group, logo: it.logo, url: '', eps: [] }; out.push(x); }
       x.eps.push(it);
     });
     return out.map(function (x) {
-      if (!x.ser) return x;
+      if (!x.grp) return x;
       if (x.eps.length < 2) return x.eps[0];
       x.eps.sort(function (a, b) { return (a._ep.s - b._ep.s) || (a._ep.e - b._ep.e); });
       var ss = {}; x.eps.forEach(function (e) { ss[e._ep.s] = 1; }); x.seasons = Object.keys(ss).length;
@@ -1261,17 +1498,18 @@
   }
 
   function vodLoad(cb) {
-    var url = String(get('vod')).trim();
+    var xc = get('source') === 'xtream', url = xc ? 'xc:' + JSON.stringify(xcCfg()) : String(get('vod')).trim();
     if (V.url === url && V.items.length && Date.now() - V.at < 6 * 3600000) return cb(null);
     V.loading = true; show('spinner', true);
-    xhrText(url, function (err, text) {
+    function fin(err, items) {
       V.loading = false; show('spinner', false);
       if (err) return cb(err);
-      var pl = M3U.parse(text || '');
-      if (!pl.channels.length) return cb(new Error(t('vodEmpty')));
-      V.url = url; V.items = pl.channels; V.at = Date.now(); V.ci = 0; V.ii = 0; V.focus = 'cats';
+      if (!items || !items.length) return cb(new Error(t('vodEmpty')));
+      V.url = url; V.items = items; V.at = Date.now(); V.ci = 0; V.ii = 0; V.focus = 'cats'; V.ser = null;
       cb(null);
-    });
+    }
+    if (xc) return xcVodLoad(fin);
+    xhrText(url, function (err, text) { if (err) return fin(err); fin(null, M3U.parse(text || '').channels); });
   }
 
   function openVod() {
@@ -1308,8 +1546,8 @@
       var it = list[i], hid = locking && isAdult(it), pp = !it.ser && pos[vodKey(it)];
       var pct = pp && pp.d ? Math.min(100, pp.p / pp.d * 100) : 0, sub = '', name = it.name, ok = false;
       if (it.ser) {
-        var ns = serSeen(it); ok = ns === it.eps.length;
-        sub = (c.id !== 'g' ? it.group + '  ·  ' : '') + (it.seasons > 1 ? t('vodSeasons', it.seasons) + '  ·  ' : '') + t('vodEps', it.eps.length) + (ns && !ok ? '  ·  ✓ ' + ns : '');
+        var ns = serSeen(it); ok = isSeen(it);
+        sub = (c.id !== 'g' ? it.group + '  ·  ' : '') + (!it.eps.length ? t('vodSeriesOne') : (it.seasons > 1 ? t('vodSeasons', it.seasons) + '  ·  ' : '') + t('vodEps', it.eps.length)) + (ns && !ok ? '  ·  ✓ ' + ns : '');
       } else {
         ok = !!seen[vodKey(it)];
         if (inSer) { name = epLabel(it._ep); sub = it.name; } else if (c.id !== 'g') sub = it.group;
@@ -1332,7 +1570,7 @@
     $('vod-name').textContent = it.name;
     if (it.ser) {
       var ns = serSeen(it);
-      $('vod-meta').textContent = it.group + '  ·  ' + (it.seasons > 1 ? t('vodSeasons', it.seasons) + '  ·  ' : '') + t('vodEps', it.eps.length);
+      $('vod-meta').textContent = it.group + '  ·  ' + (!it.eps.length ? t('vodSeriesOne') : (it.seasons > 1 ? t('vodSeasons', it.seasons) + '  ·  ' : '') + t('vodEps', it.eps.length));
       $('vod-resume').textContent = hid ? '🔒 ' + t('locked') : ns ? '✓ ' + t('vodSeenN', ns, it.eps.length) : '';
       return;
     }
@@ -1374,7 +1612,13 @@
       else if (k === KEY.CH_UP) V.ii = Math.max(0, V.ii - page);
       else if (k === KEY.CH_DOWN) V.ii = Math.min(items.length - 1, V.ii + page);
       else if (k === KEY.LEFT) { if (vodLeaveSer()) return; V.focus = 'cats'; }
-      else if (cur && cur.ser && (k === KEY.ENTER || k === KEY.RIGHT || k === KEY.PLAY || k === KEY.PLAYPAUSE)) { guarded(cur, function () { vodEnterSer(cur); }); return; }
+      else if (cur && cur.ser && (k === KEY.ENTER || k === KEY.RIGHT || k === KEY.PLAY || k === KEY.PLAYPAUSE)) {
+        guarded(cur, function () {
+          if (cur.eps.length || !cur.xcSer) { vodEnterSer(cur); return; }
+          xcSeriesLoad(cur, function (err) { if (err) toast(t('errorX', err.message), 5000); else if (S.mode === 'vod') vodEnterSer(cur); });
+        });
+        return;
+      }
       else if (k === KEY.ENTER || k === KEY.PLAY || k === KEY.PLAYPAUSE) { playVod(cur); return; }
       else if (k === KEY.RED) { if (!cur.ser) playVod(cur, true); return; }
       else if (k === KEY.GREEN) {
@@ -1552,6 +1796,14 @@
   function yn() { return [[1, t('yes')], [0, t('no')]]; }
   function tr(list) { return list.map(function (o) { return [o[0], t(o[1])]; }); }
   function isEdem() { return get('source') === 'edem'; }
+  function isSrc(s) { return function () { return get('source') === s; }; }
+  function srcTypes() {
+    var o = [['edem', 'vEdem'], ['url', 'vUrl']];
+    if (Platform.phoneSetup) o.push(['file', 'vFile']);
+    o.push(['xtream', 'vXtream']);
+    if (Platform.phoneSetup) o.push(['stalker', 'vStalker']);
+    return tr(o);
+  }
   var ICON = {
     source: '<path d="M14 10a4 4 0 1 1-1.2-2.8L21 15v3h-3v-2h-2v-2h-2"/><circle cx="8" cy="10" r="1"/>',
     iface: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
@@ -1569,12 +1821,19 @@
     { id: 'source', label: 'catSource', items: [
       { id: 'srcSel', type: 'act', label: 'sSrcSel', help: 'hSrc', run: openSrcMenu, value: function () { return (srcById(S.srcId) || {}).name || ''; }, when: function () { return S.sources.length > 0; } },
       { id: 'srcName', type: 'text', label: 'sSrcName', help: 'hSrc', getv: function () { return (srcById(S.srcId) || {}).name || ''; }, setv: renameSource, when: function () { return S.sources.length > 0; } },
-      { k: 'source', label: 'sSource', opts: function () { return tr([['edem', 'vEdem'], ['url', 'vUrl']]); } },
+      { k: 'source', label: 'sSource', help: 'hSource', opts: srcTypes },
       { k: 'key', type: 'text', label: 'sKey', help: 'hKey', when: isEdem, mask: true, dep: ['source', 'edem'] },
       { k: 'domain', type: 'text', label: 'sDomain', help: 'hDomain', when: isEdem, dep: ['source', 'edem'] },
       { k: 'plRefresh', label: 'sPlRefresh', help: 'hPlRefresh', opts: function () { return [[0, t('vOff')]].concat([6, 12, 24].map(function (v) { return [v, t('hours', v)]; })); } },
-      { k: 'playlist', type: 'text', label: 'sPlaylist', help: 'hPlaylist', when: function () { return !isEdem(); }, dep: ['source', 'url'] },
-      { k: 'vod', type: 'text', label: 'sVod', help: 'hVod' },
+      { k: 'playlist', type: 'text', label: 'sPlaylist', help: 'hPlaylist', when: isSrc('url'), dep: ['source', 'url'] },
+      { id: 'plFileInfo', type: 'info', label: 'sPlFile', help: 'hPlFile', value: function () { return String(get('plFile') || '').split('|')[1] || '—'; }, when: isSrc('file') },
+      { id: 'plUpload', type: 'act', label: 'sPlUpload', help: 'hPlFile', run: openQr, when: isSrc('file') },
+      { k: 'xcServer', type: 'text', label: 'sXcServer', help: 'hXtream', when: isSrc('xtream'), dep: ['source', 'xtream'] },
+      { k: 'xcUser', type: 'text', label: 'sXcUser', help: 'hXtream', when: isSrc('xtream'), dep: ['source', 'xtream'] },
+      { k: 'xcPass', type: 'text', label: 'sXcPass', help: 'hXtream', when: isSrc('xtream'), mask: true, dep: ['source', 'xtream'] },
+      { k: 'stPortal', type: 'text', label: 'sStPortal', help: 'hStalker', when: isSrc('stalker'), dep: ['source', 'stalker'] },
+      { k: 'stMac', type: 'text', label: 'sStMac', help: 'hStalker', when: isSrc('stalker'), dep: ['source', 'stalker'] },
+      { k: 'vod', type: 'text', label: 'sVod', help: 'hVod', when: function () { return get('source') !== 'xtream'; } },
       { id: 'openVod', type: 'act', label: 'sOpenVod', help: 'hVod', run: openVod, when: hasVod },
       { id: 'qrSource', type: 'act', label: 'sRemoteQr', help: 'hRemoteQr', run: openQr, when: function () { return Platform.phoneSetup; } },
       { id: 'loadList', type: 'act', label: 'sLoadList', help: 'hLoadList', primary: true, run: actLoadList },
@@ -1858,6 +2117,7 @@
       if (k === 'key') v = v.replace(/\s+/g, '');
       if (k === 'domain') v = normDomain(v);
       if (k === 'pin') v = /^\d{4}$/.test(v) ? v : get('pin');
+      if (k === 'stMac' || k === 'watchWords') { var nv = normText(k, v); if (nv === null) { toast(t('badMac'), 3000); nv = get(k); } v = nv; }
       if (v !== get(k)) setVal(k, v);
     }
     if (inp) inp.blur();
@@ -1920,6 +2180,8 @@
       case 'lang': I18N.set(get('lang') || I18N.detect()); translateStatic(); rerender(); break;
       case 'vod': V.url = ''; V.items = []; if (S.channels.length) buildGroups(); break;
       case 'watchWords': autoRemind(); break;
+      case 'source': if (get('source') === 'stalker' && !get('stMac')) setVal('stMac', genMac()); ST.api = ''; ST.token = ''; break;
+      case 'stPortal': case 'stMac': ST.api = ''; ST.token = ''; break;
       case 'accent':
         var hex = ACCENTS[get('accent')] || ACCENTS.blue, n = parseInt(hex.substring(1), 16);
         document.documentElement.style.setProperty('--accent', hex);
@@ -2018,6 +2280,7 @@
   function actLoadList() {
     if (get('source') === 'edem' && (!get('key') || !get('domain'))) { toast(t('needKey')); return; }
     if (get('source') === 'url' && !get('playlist')) { toast(t('needUrl')); return; }
+    if (!isConfigured()) { toast(t(get('source') === 'file' ? 'needFile' : 'missingCreds'), 4000); return; }
     toast(t('loadingList'), 20000);
     loadPlaylist(function (err) {
       if (err) { toast(t('errorX', err.message), 6000); return; }
@@ -2111,7 +2374,7 @@
   }
 
   function remoteEnsure(cb) {
-    if (R.port) return remoteSendState(cb);
+    if (R.port) { if (!R.polling) remotePoll(); return remoteSendState(cb); }
     lunaStart(function () {
       var tries = 0;
       (function attempt() {
@@ -2146,7 +2409,7 @@
 
   function remoteState() {
     var ui = { lang: I18N.get(), accent: ACCENTS[get('accent')] || ACCENTS.blue, pinAll: !!+get('protectSettings') };
-    ['wTitle', 'wSave', 'wSaved', 'wDownload', 'wUpload', 'wBackup', 'wBackupHelp', 'wPin', 'wErr', 'wRestored', 'wFavs', 'wLogos', 'wLogoSearch', 'wLogoHelp', 'wLogoUrl'].forEach(function (k) { ui[k] = t(k); });
+    ['wTitle', 'wSave', 'wSaved', 'wDownload', 'wUpload', 'wBackup', 'wBackupHelp', 'wPin', 'wErr', 'wRestored', 'wFavs', 'wLogos', 'wLogoSearch', 'wLogoHelp', 'wLogoUrl', 'wPlFile', 'wPlFileHelp', 'wPlFileBtn', 'wPlFileSent'].forEach(function (k) { ui[k] = t(k); });
     var schema = remoteSchema(), vals = {};
     schema.forEach(function (c) { c.items.forEach(function (it) { var v = get(it.k); vals[it.k] = v === undefined || v === null ? '' : String(v); }); });
     vals.pin = ''; // PIN wird im Formular nie angezeigt
@@ -2185,6 +2448,11 @@
     if (k === 'key') v = v.replace(/\s+/g, '');
     if (k === 'domain') v = normDomain(v);
     if (k === 'pin' && !/^\d{4}$/.test(v)) return null;
+    if (k === 'stMac') {
+      var hx = v.toUpperCase().replace(/[^0-9A-F]/g, '');
+      if (hx.length === 12) v = hx.match(/../g).join(':');
+      else if (v) return null;
+    }
     if (k === 'watchWords') v = v.replace(/\s*[,;\n]\s*/g, ', ').substring(0, 300);
     return v;
   }
@@ -2192,6 +2460,19 @@
   /** Änderungen vom Handy prüfen und übernehmen */
   function remoteEvent(e) {
     if (e.type === 'restore') { restoreBackup(e.data); return; }
+    if (e.type === 'playlist' && e.data && e.data.id) {
+      // Playlist-Datei vom Handy: aktiven Anbieter auf „Datei“ stellen und laden
+      setVal('source', 'file'); setVal('plFile', e.data.id + '|' + String(e.data.name || 'playlist.m3u').slice(0, 60));
+      if (visible('qr')) $('qr-status').textContent = '✓ ' + t('fileReceived', e.data.name || '');
+      toast(t('loadingList'), 20000);
+      loadPlaylist(function (err) {
+        if (err) { toast(t('errorX', err.message), 6000); return; }
+        toast(t('chLoaded', S.channels.length));
+        play(startChannel());
+        if (S.mode === 'settings') renderSettings();
+      });
+      return;
+    }
     if (e.type !== 'apply' || !e.data || typeof e.data.settings !== 'object') return;
     var defs = {}, changed = [], pinFail = false, nl = 0;
     if (e.data.logos && typeof e.data.logos === 'object') {
@@ -2218,7 +2499,7 @@
     toast(msg, pinFail ? 5000 : 3000);
     if (visible('qr')) $('qr-status').textContent = (pinFail ? '⚠ ' : '✓ ') + msg;
     rerender();
-    var reload = changed.some(function (k) { return ['source', 'key', 'domain', 'playlist'].indexOf(k) >= 0; });
+    var reload = changed.some(function (k) { return ['source', 'key', 'domain', 'playlist', 'xcServer', 'xcUser', 'xcPass', 'stPortal', 'stMac'].indexOf(k) >= 0; });
     if (reload && isConfigured()) {
       loadPlaylist(function (err) {
         if (err) { toast(t('errorX', err.message), 6000); return; }
@@ -2716,8 +2997,16 @@
     var stop = bin ? setTimeout(function () { if (!done) { try { x.abort(); } catch (e) {} fin(null); } }, 7000) : null;
     x.send();
   }
-  function runDiag(ch) {
-    var id = ++D.run, url = ch.url;
+  function runDiag(ch, url) {
+    if (!url && /^stalker:/.test(ch.url)) {
+      D.ch = ch; D.lines = []; D.busy = true; renderDiag();
+      stResolve(ch.url, function (err, real) {
+        if (err) { D.busy = false; dline(t('diagServer'), '⚠ ' + err.message, 'bad'); renderDiag(); return; }
+        runDiag(ch, real);
+      });
+      return;
+    }
+    var id = ++D.run; url = url || ch.url;
     D.ch = ch; D.lines = []; D.busy = true; renderDiag();
     dline(t('diagServer'), (/^\w+:\/\/([^\/:?]+)/.exec(url) || [])[1] || '?');
     var hlsUrl = /\.m3u8?(\?|$)/i.test(url) || !/\.(ts|mp4|mkv)(\?|$)/i.test(url);
@@ -2787,7 +3076,7 @@
   }
 
   // ---------- Mehrere Anbieter: Zugangsdaten, Playlist, Mediathek und EPG je Anbieter ----------
-  var SRC_KEYS = ['source', 'key', 'domain', 'playlist', 'vod', 'plRefresh', 'epgMode', 'epg', 'epgShift', 'catchup'];
+  var SRC_KEYS = ['source', 'key', 'domain', 'playlist', 'vod', 'plRefresh', 'epgMode', 'epg', 'epgShift', 'catchup', 'plFile', 'xcServer', 'xcUser', 'xcPass', 'stPortal', 'stMac'];
   function srcById(id) { if (!S.sources) return null; for (var i = 0; i < S.sources.length; i++) if (S.sources[i].id === id) return S.sources[i]; return null; }
   function srcCfg() { var o = {}; SRC_KEYS.forEach(function (k) { if (S.settings[k] !== undefined && S.settings[k] !== null) o[k] = S.settings[k]; }); return o; }
   function syncSource() { var s = srcById(S.srcId); if (s) { s.cfg = srcCfg(); save('sources', S.sources); } }
@@ -3100,7 +3389,7 @@
   S.prof = load('profile', '');
   if (!profById(S.prof)) S.prof = '';
   loadProfileData();
-  Player.configure({ prefFn: function (url) { return S.audioPref[urlKey(url)] || null; } });
+  Player.configure({ prefFn: function (url) { return S.audioPref[urlKey(url)] || null; }, resolve: stResolve });
   S.autostart = !!load('autostart', false);
   // Developer-Mode-Autostart aus 2.9.3 (ohne Trigger) einmalig durch die neue Aktivität (Hochfahren + Aufwachen) ersetzen
   if (Platform.name === 'webos' && S.autostart && load('autostartV', 0) < 2) {

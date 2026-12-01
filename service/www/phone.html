@@ -122,6 +122,8 @@
     });
     if (channels.length) h += '<section><h2>' + esc(T('wLogos')) + '</h2><div class="row"><input id="lsearch" type="search" autocomplete="off" placeholder="' + esc(T('wLogoSearch')) + '">' +
       '<div class="help">' + esc(T('wLogoHelp')) + '</div></div><div id="llist"></div></section>';
+    h += '<section><h2>' + esc(T('wPlFile')) + '</h2><div class="row"><div class="help" style="margin:0 0 12px">' + esc(T('wPlFileHelp')) + '</div>' +
+      '<button class="btn ghost" id="plup">⬆ ' + esc(T('wPlFileBtn')) + '</button><input type="file" id="plfile" accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain" style="display:none"></div></section>';
     h += '<section><h2>' + esc(T('wBackup')) + '</h2><div class="row"><div class="help" style="margin:0 0 12px">' + esc(T('wBackupHelp')) + ' ' + esc(T('wFavs', favCount)) + '</div>' +
       '<button class="btn ghost" id="dl">⬇ ' + esc(T('wDownload')) + '</button><button class="btn ghost" id="ul">⬆ ' + esc(T('wUpload')) + '</button></div></section>';
     $('main').innerHTML = h;
@@ -143,6 +145,23 @@
     if ($('lsearch')) { $('lsearch').addEventListener('input', renderLogos); renderLogos(); }
     $('dl').addEventListener('click', function () { location.href = '/api/backup?t=' + encodeURIComponent(token); });
     $('ul').addEventListener('click', function () { $('file').value = ''; $('file').click(); });
+    $('plup').addEventListener('click', function () { $('plfile').value = ''; $('plfile').click(); });
+    $('plfile').addEventListener('change', function () {
+      var f = this.files && this.files[0]; if (!f) return;
+      var r = new FileReader();
+      r.onload = function () {
+        if (String(r.result).indexOf('#EXTINF') < 0) { msg('⚠︎ M3U?', 'err'); return; }
+        msg('⏳ ' + f.name, '');
+        var x = new XMLHttpRequest();
+        x.open('POST', '/api/upload?t=' + encodeURIComponent(token) + '&name=' + encodeURIComponent(f.name));
+        x.setRequestHeader('Content-Type', 'text/plain; charset=utf-8');
+        x.timeout = 120000;
+        x.onload = function () { if (x.status === 200) msg('✓ ' + T('wPlFileSent'), 'ok'); else { var e = null; try { e = JSON.parse(x.responseText).error; } catch (er) {} msg('⚠︎ ' + (e || T('wErr')), 'err'); } };
+        x.onerror = x.ontimeout = function () { msg('⚠︎ ' + T('wErr'), 'err'); };
+        x.send(r.result);
+      };
+      r.readAsText(f);
+    });
   }
 
   function updSave() { $('save').disabled = !Object.keys(changes).length && !Object.keys(logoChanges).length; }

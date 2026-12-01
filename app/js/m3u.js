@@ -100,7 +100,8 @@ var M3U = (function () {
     var type = (mode && mode !== 'auto') ? mode : (ch.catchup || 'shift').toLowerCase();
 
     if (ch.catchupSource && (mode === 'auto' || !mode)) {
-      var src = fillTemplate(ch.catchupSource, start, end, now);
+      var off = ch.tzOff || 0; // Xtream: Archivzeit in der Ortszeit des Servers
+      var src = fillTemplate(ch.catchupSource, start + off, end + off, now);
       if (type === 'append' || src.charAt(0) === '?' || src.charAt(0) === '&') return url + src;
       return src;
     }

@@ -8,7 +8,7 @@
 
 <p align="center">
   <b>IPTV-App für Smart-TVs: LG webOS, Samsung Tizen, Android TV / Google TV / Fire TV</b><br>
-  Für Edem TV (iedem.tv) oder jede andere M3U-Playlist, mit Programmführer, Archiv, Live-Vorschau und Einrichtung per Smartphone.
+  Für Edem TV (iedem.tv), jede M3U/M3U8-Playlist (per Link oder als Datei), Xtream Codes und Stalker/Ministra-Portale, mit Programmführer, Archiv, Live-Vorschau und Einrichtung per Smartphone.
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@ Alle drei Versionen bauen auf demselben Code auf und haben dieselbe Oberfläche.
 
 ## Highlights
 
-- 📺 **Edem TV per Code:** nur Zugangsschlüssel und Kanal-Domain eingeben, die App erzeugt die komplette Kanalliste selbst. Alternativ geht jede eigene M3U/M3U8-Playlist.
+- 📺 **Edem TV per Code:** nur Zugangsschlüssel und Kanal-Domain eingeben, die App erzeugt die komplette Kanalliste selbst. Alternativ M3U/M3U8 per Link oder als Datei, Xtream Codes (Server, Benutzername, Passwort) und Stalker/Ministra-Portale (Adresse + MAC).
 - 🗂️ **Kanalliste mit Live-Vorschau:** Gruppen, Favoriten, „Zuletzt gesehen“ und „Mit Archiv“. Der gewählte Sender läuft klein in der Vorschau, daneben stehen die laufende Sendung und das Programm.
 - 🎬 **Mediathek:** Filme und Serien aus einer eigenen Playlist (bei Edem: *Медиатека*), mit Postern, Spulen und „Weiter ansehen“ an der zuletzt gesehenen Stelle, Suche, Staffeln und Folgen, Gesehen-Häkchen.
 - 🗓️ **Programmführer (EPG) und Archiv bis 7 Tage:** Sendung auswählen, OK drücken, und sie läuft aus dem Archiv. Mit ⏪ ⏩ springt man in der Sendung.
@@ -92,7 +92,10 @@ Acht Kategorien. Änderungen wirken sofort, zu jeder Einstellung steht eine kurz
 
 **Quellen**
 - **Edem TV:** nur *Ключ доступа* (Zugangsschlüssel) und *Домен каналов* (Kanal-Domain) aus dem Kabinett eingeben. Die App lädt die aktuelle Edem-Kanalvorlage (epg.one, etwa 4200 Kanäle) und setzt beides ein: `http://<domain>/iptv/<schlüssel>/<kanal>/index.m3u8`. Die Vorlage wird gespeichert, falls der Server einmal nicht erreichbar ist.
-- **Eigene Playlist:** beliebige M3U/M3U8-URL, auf Wunsch automatisch alle 6, 12 oder 24 Stunden neu geladen.
+- **M3U / M3U8 per Link:** beliebige Playlist-Adresse, auf Wunsch automatisch alle 6, 12 oder 24 Stunden neu geladen.
+- **M3U-Datei:** Quelle › „M3U-Datei“ › „Datei per Handy hochladen“ zeigt einen QR-Code. Am Handy (oder am PC im selben Netz unter dieser Adresse) unter „Playlist aus Datei“ die Datei wählen – der Fernseher speichert sie und lädt sofort die Sender. Nur LG und Android.
+- **Xtream Codes:** Serveradresse, Benutzername und Passwort vom Anbieter (ein kompletter `get.php?username=…&password=…`-Link geht auch). Sender, Gruppen, Programm des Anbieters und Archiv kommen automatisch; die Mediathek mit Filmen und Serien (nach Staffeln) erscheint ohne eigenen Link.
+- **Stalker / Ministra:** Portal-Adresse (z. B. `http://example.com/c/`) und die beim Anbieter registrierte MAC-Adresse; beim Wählen der Quelle schlägt die App eine MAC `00:1A:79:…` vor. Der Stream-Link wird bei jedem Umschalten neu geholt. Läuft auf LG und Android (Portal-Anfragen gehen über den App-Dienst); Programm über eine eigene XMLTV-Adresse, Archiv und Mediathek des Portals noch nicht.
 - **Mehrere Anbieter:** Einstellungen › Anbieter › „Weiteren Anbieter hinzufügen“ legt einen zweiten (bis achten) Anbieter an. Zugangsdaten, Playlist, Mediathek und Programmführer gelten je Anbieter; „Aktiver Anbieter“ wechselt zwischen ihnen, und jeder Anbieter startet wieder mit seinem zuletzt gesehenen Sender. Name ändern und Löschen ebenfalls dort.
 
 **Mediathek (Filme und Serien)**

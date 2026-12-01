@@ -169,12 +169,24 @@ var Player = (function () {
     if (opts.timeout > 0) loadTimer = setTimeout(function () { if (!gotPlaying && currentUrl === url) handleError('Timeout'); }, opts.timeout * 1000);
     listeners.loading(true);
     destroyHls();
+    var orig = url;
+    // Adressen ohne direkten Stream (Stalker-Portal) erst auflösen; jeder Neuversuch holt einen frischen Link
+    if (opts.resolve && /^stalker:/.test(url)) {
+      opts.resolve(url, function (err, real) {
+        if (orig !== currentUrl) return;
+        if (err || !real) { handleError(String((err && err.message) || err || 'no link')); return; }
+        go(real);
+      });
+      return;
+    }
+    go(url);
+    function go(url) {
     var isM3u8 = /\.m3u8?(\?|$)/i.test(url) || !/\.(ts|mp4|mkv)(\?|$)/i.test(url);
     var useHls = isM3u8 && (engine === 'hlsjs' || !nativeHls());
 
     if (useHls) {
       ensureHls(function (ok) {
-        if (url !== currentUrl) return;
+        if (orig !== currentUrl) return;
         if (!ok || !window.Hls.isSupported()) { playNative(url); return; }
         hls = new window.Hls({ maxBufferLength: opts.buffer, liveSyncDurationCount: 3, enableWorker: true, startPosition: seekTo > 0 ? seekTo : -1 });
         hls.on(window.Hls.Events.ERROR, function (_, d) {
@@ -190,6 +202,7 @@ var Player = (function () {
       });
     } else {
       playNative(url);
+    }
     }
   }
 
@@ -232,6 +245,7 @@ var Player = (function () {
     tracks: tracks, setTrack: setTrack, stats: stats,
     configure: function (o) { if (o.engine) engine = o.engine; if (o.buffer) opts.buffer = o.buffer; if (o.retries !== undefined && !isNaN(o.retries)) opts.retries = o.retries;
       if (o.prefFn) opts.prefFn = o.prefFn;
+      if (o.resolve) opts.resolve = o.resolve;
       if (o.timeout !== undefined && !isNaN(o.timeout)) opts.timeout = o.timeout; if (o.audioLang) { opts.audioLang = o.audioLang; pickAudio(); }
       if (o.subtitles !== undefined) { opts.subtitles = !!o.subtitles; applySubs(); } },
     on: function (ev, fn) { listeners[ev] = fn; },

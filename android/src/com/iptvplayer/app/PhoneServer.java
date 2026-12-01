@@ -6,7 +6,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.Iterator;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -30,12 +37,13 @@ import java.util.TimeZone;
 
 /**
  * Web-Server für die Einrichtung per Smartphone – gleiche Schnittstelle wie service/index.js (webOS):
- *   App (nur 127.0.0.1): GET /api/hello, POST /api/state, GET /api/wait?since=
- *   Handy (mit Token):   GET /, GET /api/state, POST /api/apply, GET /api/backup, POST /api/restore
+ *   App (nur 127.0.0.1): GET /api/hello, POST /api/state, GET /api/wait?since=, POST /api/fetch, GET /api/file?id=
+ *   Handy (mit Token):   GET /, GET /api/state, POST /api/apply, GET /api/backup, POST /api/restore, POST /api/upload
  */
 public class PhoneServer {
     private static final int[] PORTS = {8765, 8766, 8767, 8768};
     private static final int MAX_BODY = 3 * 1024 * 1024;
+    private static final int MAX_UPLOAD = 40 * 1024 * 1024;
     private static PhoneServer instance;
 
     private final Context ctx;
@@ -204,6 +212,44 @@ public class PhoneServer {
         return bo.toByteArray();
     }
 
+    // ---------- Playlist-Dateien und weitergereichte Anfragen ----------
+    private File fileDir() { File d = new File(ctx.getFilesDir(), "playlists"); if (!d.exists()) d.mkdirs(); return d; }
+
+    private static byte[] readAll(InputStream in, int max) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) { bo.write(buf, 0, n); if (bo.size() > max) throw new Exception("too large"); }
+        in.close();
+        return bo.toByteArray();
+    }
+
+    /** GET mit eigenen Kopfzeilen (Stalker-Portale: Cookie, User-Agent), Weiterleitungen auch zwischen http und https */
+    private static JSONObject proxyGet(String target, JSONObject headers) throws Exception {
+        String u = target;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            if (headers != null) {
+                Iterator<String> it = headers.keys();
+                while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, headers.optString(k)); }
+            }
+            int code = c.getResponseCode();
+            String loc = c.getHeaderField("Location");
+            if (code >= 300 && code < 400 && loc != null) { u = new URL(new URL(u), loc).toString(); c.disconnect(); continue; }
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            byte[] b = in == null ? new byte[0] : readAll(in, 20 * 1024 * 1024);
+            c.disconnect();
+            JSONObject o = new JSONObject();
+            o.put("status", code);
+            o.put("body", new String(b, "UTF-8"));
+            return o;
+        }
+        throw new Exception("too many redirects");
+    }
+
     // ---------- Anfrage bearbeiten ----------
     private void handle(Socket sock) {
         try {
@@ -230,7 +276,8 @@ public class PhoneServer {
             }
             String body = "";
             if (clen > 0) {
-                if (clen > MAX_BODY) { json(out, 400, err("too large")); sock.close(); return; }
+                boolean upload = url.startsWith("/api/upload");
+                if (clen > (upload ? MAX_UPLOAD : MAX_BODY)) { json(out, 400, err("too large")); sock.close(); return; }
                 byte[] b = new byte[clen];
                 int off = 0;
                 while (off < clen) { int n = in.read(b, off, clen - off); if (n < 0) break; off += n; }
@@ -261,6 +308,26 @@ public class PhoneServer {
             if (!local) { json(out, 403, err("forbidden")); return; }
             try { synchronized (lock) { state = new JSONObject(body.isEmpty() ? "{}" : body); } } catch (Exception e) { json(out, 400, err("bad json")); return; }
             json(out, 200, info());
+            return;
+        }
+        if (path.equals("/api/fetch") && method.equals("POST")) {
+            if (!local) { json(out, 403, err("forbidden")); return; }
+            JSONObject r;
+            try {
+                JSONObject b = new JSONObject(body);
+                String u = b.getString("url");
+                if (!u.startsWith("http://") && !u.startsWith("https://")) throw new Exception("bad url");
+                r = proxyGet(u, b.optJSONObject("headers"));
+            } catch (Exception e) { r = err(String.valueOf(e.getMessage())); }
+            json(out, 200, r);
+            return;
+        }
+        if (path.equals("/api/file")) {
+            if (!local) { json(out, 403, err("forbidden")); return; }
+            String id = q.containsKey("id") ? q.get("id") : "";
+            File f = new File(fileDir(), id);
+            if (!id.matches("^pl[a-z0-9]+\\.m3u$") || !f.exists()) { json(out, 404, err("not found")); return; }
+            send(out, 200, "audio/x-mpegurl; charset=utf-8", readAll(new FileInputStream(f), MAX_UPLOAD), null);
             return;
         }
         if (path.equals("/api/wait")) {
@@ -312,6 +379,31 @@ public class PhoneServer {
                 b.put("favs", src.has("favs") ? src.get("favs") : new JSONObject());
                 send(out, 200, "application/json; charset=utf-8", b.toString(2).getBytes("UTF-8"),
                         "Content-Disposition: attachment; filename=\"iptvplayer-backup-" + stamp + ".json\"");
+                return;
+            }
+            if (path.equals("/api/upload") && method.equals("POST")) {
+                if (!body.contains("#EXTINF")) { json(out, 400, err("not an M3U playlist")); return; }
+                String id = "pl" + Long.toString(System.currentTimeMillis(), 36) + ".m3u";
+                File dir = fileDir();
+                FileOutputStream fo = new FileOutputStream(new File(dir, id));
+                fo.write(body.getBytes("UTF-8"));
+                fo.close();
+                // nur die 8 neuesten Dateien behalten
+                File[] fs = dir.listFiles();
+                if (fs != null && fs.length > 8) {
+                    Arrays.sort(fs, new Comparator<File>() { @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); } });
+                    for (int i = 8; i < fs.length; i++) fs[i].delete();
+                }
+                JSONObject d = new JSONObject();
+                d.put("id", id);
+                String nm = q.containsKey("name") ? q.get("name") : "";
+                d.put("name", nm.length() > 60 ? nm.substring(0, 60) : nm);
+                d.put("size", body.length());
+                pushEvent("playlist", d);
+                JSONObject ok = new JSONObject();
+                ok.put("ok", true);
+                ok.put("id", id);
+                json(out, 200, ok);
                 return;
             }
             if ((path.equals("/api/apply") || path.equals("/api/restore")) && method.equals("POST")) {

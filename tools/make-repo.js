@@ -23,7 +23,7 @@ var ipkPath = path.join(ROOT, 'dist', ipkName);
 if (!fs.existsSync(ipkPath)) { console.error('Fehlt: dist/' + ipkName + ' – zuerst bauen (ares-package app service -o dist -e demo)'); process.exit(1); }
 var ipk = fs.readFileSync(ipkPath);
 
-var SHORT = 'IPTV-приложение для Edem TV или любого M3U-плейлиста: список каналов с живым превью, телегид, архив, настройка со смартфона, медиатека, 22 языка.';
+var SHORT = 'IPTV-приложение для Edem TV, M3U/M3U8, Xtream Codes и Stalker: список каналов с живым превью, телегид, архив, настройка со смартфона, медиатека, 22 языка.';
 var DESC = SHORT + ' Optional: Autostart beim Einschalten des Fernsehers (mit Root oder im Developer Mode).';
 
 var manifest = {
@@ -71,7 +71,7 @@ var desc = [
   '<h2>IPTVPlayer</h2>',
   '<p>IPTV-приложение для телевизоров LG с webOS — для Edem TV (iedem.tv) или любого другого M3U-плейлиста.</p>',
   '<ul>',
-  '<li><b>Edem TV по коду:</b> достаточно ввести ключ доступа и домен каналов, или своя ссылка на плейлист.</li>',
+  '<li><b>Edem TV по коду:</b> достаточно ввести ключ доступа и домен каналов. Также M3U/M3U8 по ссылке или из файла, Xtream Codes и порталы Stalker/Ministra.</li>',
   '<li><b>Список каналов с живым превью,</b> группы, избранное, «Недавние», «С архивом».</li>',
   '<li><b>Телегид и архив</b> до 7 дней назад, напоминания о передачах.</li>',
   '<li><b>Настройка со смартфона:</b> отсканируйте QR-код, введите настройки на телефоне, скачайте резервную копию.</li>',

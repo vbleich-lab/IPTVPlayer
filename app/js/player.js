@@ -13,7 +13,8 @@ var Player = (function () {
     pt: ['pt', 'por'], nl: ['nl', 'nld', 'dut'], cs: ['cs', 'ces', 'cze'], sk: ['sk', 'slk', 'slo'], hu: ['hu', 'hun'], bg: ['bg', 'bul'],
     el: ['el', 'ell', 'gre'], lt: ['lt', 'lit'], lv: ['lv', 'lav'], et: ['et', 'est'], kk: ['kk', 'kaz', 'каз'], be: ['be', 'bel', 'бел'] };
   var listeners = { loading: function () {}, playing: function () {}, error: function () {} };
-  var HLS_CDN = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+  // hls.js 1.7.4 liegt in der App (js/hls.min.js, Apache-2.0); das CDN nur, falls die Datei fehlt
+  var HLS_SRC = ['js/hls.min.js', 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'];
   var hlsLoading = false, hlsQueue = [];
 
   function nativeHls() {
@@ -25,11 +26,14 @@ var Player = (function () {
     hlsQueue.push(cb);
     if (hlsLoading) return;
     hlsLoading = true;
-    var s = document.createElement('script');
-    s.src = HLS_CDN;
-    s.onload = function () { flush(!!window.Hls); };
-    s.onerror = function () { flush(false); };
-    document.head.appendChild(s);
+    (function next(i) {
+      if (i >= HLS_SRC.length) return flush(false);
+      var s = document.createElement('script');
+      s.src = HLS_SRC[i];
+      s.onload = function () { if (window.Hls) flush(true); else next(i + 1); };
+      s.onerror = function () { next(i + 1); };
+      document.head.appendChild(s);
+    })(0);
     function flush(ok) { hlsLoading = false; var q = hlsQueue; hlsQueue = []; for (var i = 0; i < q.length; i++) q[i](ok); }
   }
 
@@ -56,6 +60,8 @@ var Player = (function () {
 
   function init(el) {
     video = el;
+    // Geräte ohne eigenes HLS (Android-WebView) brauchen hls.js: schon beim Start laden, nicht erst beim ersten Sender
+    if (!nativeHls()) setTimeout(function () { ensureHls(function () {}); }, 0);
     video.addEventListener('waiting', function () { if (gotPlaying) stallN++; listeners.loading(true); });
     video.addEventListener('playing', function () {
       retries = 0; clearTimeout(loadTimer);
@@ -188,7 +194,10 @@ var Player = (function () {
       ensureHls(function (ok) {
         if (orig !== currentUrl) return;
         if (!ok || !window.Hls.isSupported()) { playNative(url); return; }
-        hls = new window.Hls({ maxBufferLength: opts.buffer, liveSyncDurationCount: 3, enableWorker: true, startPosition: seekTo > 0 ? seekTo : -1 });
+        // startFragPrefetch: erstes Segment schon laden, während die Wiedergabe vorbereitet wird;
+        // backBufferLength: bereits gesehenes Video nicht unbegrenzt im Speicher halten (Fernseher haben wenig RAM)
+        hls = new window.Hls({ maxBufferLength: opts.buffer, maxMaxBufferLength: Math.max(60, opts.buffer * 2), backBufferLength: 20,
+          liveSyncDurationCount: 3, enableWorker: true, startFragPrefetch: true, startPosition: seekTo > 0 ? seekTo : -1 });
         hls.on(window.Hls.Events.ERROR, function (_, d) {
           if (!d.fatal) return;
           if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { hls.recoverMediaError(); return; }
@@ -241,7 +250,7 @@ var Player = (function () {
 
   return {
     init: init, start: start, stop: stop, togglePause: togglePause, seek: seek, position: position,
-    setEngine: function (e) { engine = e; },
+    setEngine: function (e) { engine = e; if (e === 'hlsjs') ensureHls(function () {}); },
     tracks: tracks, setTrack: setTrack, stats: stats,
     configure: function (o) { if (o.engine) engine = o.engine; if (o.buffer) opts.buffer = o.buffer; if (o.retries !== undefined && !isNaN(o.retries)) opts.retries = o.retries;
       if (o.prefFn) opts.prefFn = o.prefFn;

@@ -1,15 +1,15 @@
 {
   "id": "com.iptvplayer.app",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "type": "web",
   "title": "IPTVPlayer",
   "appDescription": "IPTV-приложение для Edem TV, M3U/M3U8, Xtream Codes и Stalker: список каналов с живым превью, телегид, архив, настройка со смартфона, медиатека, 22 языка. Optional: Autostart beim Einschalten des Fernsehers (mit Root oder im Developer Mode).",
   "iconUri": "https://vbleich-lab.github.io/IPTVPlayer/icon.png",
   "sourceUrl": "https://github.com/vbleich-lab/IPTVPlayer",
   "rootRequired": "optional",
-  "ipkUrl": "https://github.com/vbleich-lab/IPTVPlayer/releases/download/v2.13.0/com.iptvplayer.app_2.13.0_all.ipk",
+  "ipkUrl": "https://github.com/vbleich-lab/IPTVPlayer/releases/download/v2.14.0/com.iptvplayer.app_2.14.0_all.ipk",
   "ipkHash": {
-    "sha256": "d69a62502fbad02efc56bdf34e63ee4d7c1f541d933191c417f79aa6963de774"
+    "sha256": "3f6734e82b8aaad24f4db59396740c6bcf33ae64bbd817a105a551cb0e10220e"
   },
-  "ipkSize": 259062
+  "ipkSize": 449208
 }

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2.13.0';
+  var VERSION = '2.14.0';
   var KEY = {
     LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 461, ESC: 27, BACKSPACE: 8,
     CH_UP: 33, CH_DOWN: 34, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406,
@@ -49,7 +49,7 @@
   function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) {} }
   function get(k) { return S.settings[k] !== undefined && S.settings[k] !== null ? S.settings[k] : DEFAULTS[k]; }
   // Profile: Favoriten, Verlauf, letzter Sender, Ausblendungen und Sendersperren je Profil (Einstellungen gelten für alle)
-  var PROFILE_KEYS = ['favs', 'history', 'last', 'lastGroup', 'hiddenGroups', 'audioPref', 'aspectCh', 'chLock', 'chHide', 'reminders', 'series', 'remindDone'];
+  var PROFILE_KEYS = ['favs', 'history', 'last', 'lastGroup', 'hiddenGroups', 'audioPref', 'aspectCh', 'chLock', 'chHide', 'reminders', 'series', 'remindDone', 'lastPlay'];
   function pkey(k) { return S.prof && PROFILE_KEYS.indexOf(k) >= 0 ? k + '@' + S.prof : k; }
   function pload(k, def) { return load(pkey(k), def); }
   function psave(k, v) { save(pkey(k), v); }
@@ -373,6 +373,21 @@
     function apply(text) {
       return text.replace(/\/\/localhost(:\d+)?\//g, '//' + domain + '/').replace(/00000000000000/g, key);
     }
+    var saved = null;
+    try { saved = localStorage.getItem('edemTpl'); } catch (e) {}
+    if (saved && !S.tplChecked) {
+      // Beim App-Start nicht auf den Server warten: gespeicherte Vorlage nehmen und die aktuelle im Hintergrund holen
+      // (gilt ab dem nächsten Start oder beim nächsten Neuladen der Liste)
+      S.tplChecked = true;
+      setTimeout(function () {
+        xhrText(EDEM_TEMPLATE, function (err, text) {
+          if (!err && text.indexOf('#EXTINF') >= 0 && text !== saved) { try { localStorage.setItem('edemTpl', text); } catch (e) {} }
+        });
+      }, 20000);
+      setTimeout(function () { cb(null, apply(saved)); }, 0);
+      return;
+    }
+    S.tplChecked = true;
     xhrText(EDEM_TEMPLATE, function (err, text) {
       if (!err && text.indexOf('#EXTINF') >= 0) {
         try { localStorage.setItem('edemTpl', text); } catch (e) {}
@@ -400,8 +415,21 @@
       applyLogos();
       buildGroups();
       cb(null);
-      loadEpg();
+      afterFirstPicture(loadEpg);
     });
+  }
+  /** Schwere Arbeit (Programmführer lesen) erst, wenn das erste Bild läuft – höchstens 5 s warten */
+  function afterFirstPicture(fn) {
+    if (S.firstPic) return fn();
+    S.waitPic = S.waitPic || [];
+    S.waitPic.push(fn);
+    if (!S.waitPicT) S.waitPicT = setTimeout(firstPicture, 5000);
+  }
+  function firstPicture() {
+    if (S.firstPic) return;
+    S.firstPic = true; clearTimeout(S.waitPicT);
+    var q = S.waitPic || []; S.waitPic = [];
+    q.forEach(function (f) { setTimeout(f, 400); });
   }
 
   function buildGroups() {
@@ -764,16 +792,25 @@
       if (S.current && S.current !== ch) S.prev = S.current;
       S.current = ch;
       S.archive = null; S.livePause = null;
-      if (S.previewing !== ch) Player.start(ch.url);
+      // läuft der Sender schon (Vorschau oder Sofortstart beim Einschalten), nicht neu starten
+      if (S.previewing !== ch && S.early !== ch.url) Player.start(ch.url);
+      S.early = null;
       applyAspect();
       S.previewing = null;
-      psave('last', chKey(ch));
-      var src = srcById(S.srcId); if (src && src.last !== chKey(ch)) { src.last = chKey(ch); save('sources', S.sources); }
-      var g = S.groups[S.gi];
-      psave('lastGroup', g && g.id !== 'search' && g.items.indexOf(ch) >= 0 ? groupKey(g) : 'g:' + ch.group);
       S.ibSel = 0;
-      addHistory(ch);
       if (+get('infoOnZap')) showInfo();
+      // Merken erst nach einer kurzen Pause: beim schnellen Durchschalten nicht bei jedem Sender in den Speicher schreiben
+      var g = S.groups[S.gi], lg = g && g.id !== 'search' && g.items.indexOf(ch) >= 0 ? groupKey(g) : 'g:' + ch.group;
+      clearTimeout(S.saveT);
+      S.saveT = setTimeout(S.saveNow = function () {
+        S.saveNow = null; clearTimeout(S.saveT);
+        var k = chKey(ch);
+        psave('last', k);
+        psave('lastPlay', { u: ch.url, k: k, a: isAdult(ch) ? 1 : 0, s: S.srcId || '' });
+        var src = srcById(S.srcId); if (src && src.last !== k) { src.last = k; save('sources', S.sources); }
+        psave('lastGroup', lg);
+        addHistory(ch);
+      }, 800);
     });
   }
 
@@ -901,7 +938,7 @@
       else { S.previewing = c; Player.start(c.url); }
       previewLabel();
       if (S.mode === 'list') renderList();
-    }, 900);
+    }, 600);
   }
 
   // Vorschau verlassen ohne OK: zurück zum eigentlich laufenden Sender
@@ -3356,7 +3393,10 @@
   Platform.init();
   Player.init($('video'));
   Player.on('loading', function (on) { show('spinner', on && splashDone); });
-  Player.on('playing', function () { hideSplash(); });
+  Player.on('playing', function () { hideSplash(); firstPicture(); });
+  // App geht in den Hintergrund oder wird beendet: zuletzt gesehenen Sender sofort merken
+  document.addEventListener('visibilitychange', function () { if (document.hidden && S.saveNow) S.saveNow(); });
+  window.addEventListener('pagehide', function () { if (S.saveNow) S.saveNow(); });
   Player.on('error', function () { hideSplash(); toast(t('streamError')); });
   Player.on('ended', function () {
     if (S.vod) { exitVod(true); return true; }
@@ -3416,8 +3456,14 @@
     openSettings(0);
   } else {
     splashStatus(t('loadingList'));
+    var lp = pload('lastPlay', null);
+    if (lp && lp.u && lp.s === (S.srcId || '') && get('start') === 'last' && !(+get('profileAsk') && S.profiles.length) && !wakeDue(new Date()) &&
+        !(lp.a && get('adult') !== 'show') && !(S.chLock && S.chLock[lp.k])) {
+      S.early = lp.u;
+      Player.start(lp.u);
+    }
     loadPlaylist(function (err) {
-      if (err) { hideSplash(true); openSettings(0); toast(t('errorX', err.message), 6000); return; }
+      if (err) { if (S.early) { S.early = null; Player.stop(); } hideSplash(true); openSettings(0); toast(t('errorX', err.message), 6000); return; }
       splashStatus('');
       var begin = function () {
         var wake = wakeDue(new Date());

@@ -43,6 +43,7 @@ Alle drei Versionen bauen auf demselben Code auf und haben dieselbe Oberfläche.
 - ⚙️ **Über 50 Einstellungen in 8 Kategorien,** direkt am Fernseher oder am Handy.
 - 🔒 **Kindersicherung** mit PIN für Erwachsenen-Gruppen und auf Wunsch für die Einstellungen.
 - 🌍 **22 Sprachen:** Deutsch, English, Русский, Українська, Polski, Türkçe, Español, Français, Italiano, Română, Português, Nederlands, Čeština, Slovenčina, Magyar, Български, Ελληνικά, Lietuvių, Latviešu, Eesti, Қазақша, Беларуская.
+- 🚀 **Schneller Start:** beim Einschalten läuft sofort der zuletzt gesehene Sender, während die Liste noch lädt; der Programmführer wird erst nach dem ersten Bild gelesen.
 - ⚡ **Autostart** beim Einschalten des Fernsehers (LG mit Root oder im Developer Mode, Android TV).
 - 🖱️ Bedienung mit der normalen Fernbedienung **oder** mit dem Zeiger der Magic Remote.
 - 🧓 Läuft auch auf älteren Fernsehern (ES5-Code, keine modernen Browser-Funktionen nötig).
@@ -327,4 +328,4 @@ Dir gefällt die App? Über eine kleine Spende freue ich mich sehr. Sie hilft, I
 ## Hinweise
 
 - Inoffizielles Projekt, nicht verbunden mit LG, Samsung, Google, Amazon oder Edem TV. Die App enthält keine Sender oder Zugangsdaten; man braucht ein eigenes Abo oder eine eigene Playlist.
-- Mitgelieferte Bibliotheken: [pako](https://github.com/nodeca/pako) (MIT/Zlib) und [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT). [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0) wird bei Bedarf nachgeladen.
+- Mitgelieferte Bibliotheken: [pako](https://github.com/nodeca/pako) (MIT/Zlib), [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) und [hls.js](https://github.com/video-dev/hls.js) 1.7.4 (Apache-2.0, `js/hls.min.js`, Lizenz in `js/hls.LICENSE.txt`).

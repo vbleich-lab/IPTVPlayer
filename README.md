@@ -43,6 +43,7 @@
 - ⚙️ **Более 50 настроек в 8 разделах** — прямо на телевизоре или на телефоне.
 - 🔒 **Родительский контроль** с PIN-кодом для взрослых групп и, при желании, для настроек.
 - 🌍 **22 языка:** Русский, Deutsch, English, Українська, Polski, Türkçe, Español, Français, Italiano, Română, Português, Nederlands, Čeština, Slovenčina, Magyar, Български, Ελληνικά, Lietuvių, Latviešu, Eesti, Қазақша, Беларуская.
+- 🚀 **Быстрый старт:** при включении сразу запускается последний канал, ещё пока загружается список; телегид читается уже после появления картинки.
 - ⚡ **Автозапуск** при включении телевизора (LG с root или в Developer Mode, Android TV).
 - 🖱️ Управление обычным пультом **или** указкой Magic Remote.
 - 🧓 Работает и на старых телевизорах (код ES5, современные функции браузера не нужны).
@@ -326,4 +327,4 @@ docs/screenshots/  Изображения для этой страницы
 ## Примечания
 
 - Неофициальный проект, не связан с LG, Samsung, Google, Amazon или Edem TV. Приложение не содержит каналов и данных доступа; нужна своя подписка или свой плейлист.
-- Встроенные библиотеки: [pako](https://github.com/nodeca/pako) (MIT/Zlib) и [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT). [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0) загружается при необходимости.
+- Встроенные библиотеки: [pako](https://github.com/nodeca/pako) (MIT/Zlib), [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) и [hls.js](https://github.com/video-dev/hls.js) 1.7.4 (Apache-2.0, `js/hls.min.js`, лицензия в `js/hls.LICENSE.txt`).
